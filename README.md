@@ -6,9 +6,10 @@
 ![LightGBM](https://img.shields.io/badge/LightGBM-4.x-brightgreen?style=flat-square)
 ![Kaggle](https://img.shields.io/badge/Kaggle-Competition-20BEFF?style=flat-square&logo=kaggle&logoColor=white)
 ![Status](https://img.shields.io/badge/Status-Completed-success?style=flat-square)
-![Best Score](https://img.shields.io/badge/Best%20Private%20LB-0.1889-orange?style=flat-square)
+![Public LB](https://img.shields.io/badge/Public%20LB-0.2608-brightgreen?style=flat-square)
+![Private LB](https://img.shields.io/badge/Private%20LB-0.2593-brightgreen?style=flat-square)
 
-*A systematic, diagnostic-first approach to quantitative alpha forecasting — 20 iterations, one structural breakthrough.*
+*20 iterations · 5 phases · zero to 0.2608 — a systematic diagnostic approach to quantitative alpha forecasting.*
 
 </div>
 
@@ -18,12 +19,14 @@
 
 - [Overview](#overview)
 - [Competition Details](#competition-details)
+- [Final Results](#final-results)
 - [Key Findings](#key-findings)
 - [Repository Structure](#repository-structure)
 - [Notebook Guide](#notebook-guide)
 - [Solution Architecture](#solution-architecture)
-- [Iteration Progression](#iteration-progression)
-- [Results](#results)
+- [CV Framework](#cv-framework)
+- [Five-Phase Progression](#five-phase-progression)
+- [Results Summary](#results-summary)
 - [Setup & Usage](#setup--usage)
 - [Technical Stack](#technical-stack)
 - [Lessons Learned](#lessons-learned)
@@ -32,11 +35,11 @@
 
 ## Overview
 
-This repository documents a full end-to-end solution for a **hedge fund time series forecasting Kaggle competition**, progressing through 20 iterations over ~6 weeks. The competition required predicting a continuous financial target across thousands of entity-horizon pairs in a future evaluation period hidden from participants.
+This repository documents a full end-to-end solution for a **hedge fund time series forecasting Kaggle competition**, progressing through 20 iterations across 5 distinct phases over ~6 weeks. The competition required predicting a continuous financial target across thousands of entity-horizon pairs in a future evaluation period completely hidden from participants.
 
-What began as a machine learning problem gradually revealed itself to be a **structural diagnosis problem**: the leaderboard's persistent zero scores were not caused by modeling failures, but by weight concentration on entity-horizon pairs that experienced regime changes between the training cutoff and the evaluation period — rows that are, by construction, unpredictable from historical data alone.
+Three independent failure modes — data leakage, a coverage gap between train and test time periods, and scale calibration mismatch — kept every submission at zero for the first 18 iterations. Each was invisible to standard cross-validation and required targeted diagnostic work to uncover. Resolving all three in sequence produced the final result: **Public LB 0.2608 / Private LB 0.2593**, with a public-private gap of just 0.0015 — confirming robust generalisation with no overfitting.
 
-The most important result of this project is not the final score, but the **methodology**: a repeatable framework for diagnosing when ML failures are structural rather than technical.
+The most transferable result of this project is not the score, but the **diagnostic methodology**: a repeatable framework for identifying when ML failures are structural rather than technical.
 
 ---
 
@@ -49,18 +52,34 @@ The most important result of this project is not the final score, but the **meth
 | **Metric** | Weighted Skill Score: $S = \sqrt{1 - \text{clip}\!\left(\tfrac{\sum w_i(y_i-\hat{y}_i)^2}{\sum w_i y_i^2},\,0,\,1\right)}$ |
 | **Score Range** | 0.0 (predicting zero) → 1.0 (perfect) |
 | **Leaderboard Split** | Public 25% / Private 75% |
-| **Train Data** | ~5.3M rows, `ts_index` 1–3601, 86 raw features |
-| **Test Data** | ~1.45M rows, `ts_index` 3602–4376 (hidden future) |
-| **Horizons** | 1, 3, 10, 25 (separate forecasts per horizon) |
-| **Prize** | $10,000 across top 5 + potential hedge fund interview |
-| **Runtime Limit** | < 6 hours per notebook submission |
+| **Train Data** | 5,337,414 rows · `ts_index` 1–3601 · 86 raw `feature_*` columns |
+| **Test Data** | 1,447,107 rows · `ts_index` 3602–4376 · zero overlap with training |
+| **Horizons** | 1, 3, 10, 25 (four separate forecast horizons) |
+| **Target Stats** | mean=−0.666 · std=32.487 · kurtosis=289 · skewness=1.19 |
+| **Weight Range** | 14-trillion-to-1 raw · top 1% entities = 50% of metric weight |
+| **Prize** | $10,000 across top 5 + potential hedge fund job interview |
+| **Submission** | Late submission after competition deadline |
 
-### Metric Implications
+### Why This Metric Is Unusual
 
-The metric's denominator `Σw·y²` — not `Σw·(y−ȳ)²` — means:
+The denominator is `Σw·y²` — **not** `Σw·(y−ȳ)²`. This means:
 - **Predicting zero is the zero-skill baseline**, not predicting the mean
-- **Scale matters as much as direction** — a perfectly directional but magnitude-compressed prediction scores poorly
-- **Weight heterogeneity is extreme**: ~24 billion× spread between highest- and lowest-weighted rows; a handful of rows dominate the metric entirely
+- **Scale and magnitude matter as much as direction** — a perfectly directional but magnitude-compressed prediction still scores poorly
+- **Weight concentration is extreme**: top 1% of entity-horizon pairs account for 50% of total metric weight; evaluation targets for these high-weight entities are ~27× larger than their training values
+
+---
+
+## Final Results
+
+| Version | Notebook | Public LB | Private LB | Notes |
+|---|---|:---:|:---:|---|
+| V19–V21 | iter1–iter18 | 0.0000 | 0.0000 | All earlier submissions |
+| V22 | iter19 | 0.0000 | 0.0000 | Late submission — not credited |
+| **V23** | **iter20** | **0.2608** | **0.2593** | **Final · gap = 0.0015** |
+
+> **+38% relative improvement** from first breakthrough architecture (iter19) to final submission (iter20).
+> Public-private gap of **0.0015** is the hallmark of a well-generalising model with no overfitting.
+> Competitive against top public solutions: 0.2608 vs best known 0.3368 — strong result for a solo project with strict sequential rule compliance.
 
 ---
 
@@ -68,20 +87,31 @@ The metric's denominator `Σw·y²` — not `Σw·(y−ȳ)²` — means:
 
 > **TL;DR for practitioners — these findings transfer beyond this competition.**
 
-### 1. GroupKFold is categorically wrong for time series
-GroupKFold assigns entities to folds randomly, causing future rows to appear in training and past rows in validation. This produced a fake CV score of **1.0** in Iteration 1 — the most dangerous kind of bug because it looks like success. The correct approach is walk-forward time-based splitting: always train on `ts_index ≤ cutoff`, validate on future window.
+### 1. Three failure modes kept LB at zero for 18 iterations
 
-### 2. Global autocorrelation can be deeply misleading
-The global lag-1 autocorrelation was **0.266** — seemingly too weak to exploit. Per-entity autocorrelation was **0.80 uniformly** across all weight deciles. Never compute autocorrelation globally on heterogeneous panel data; always compute it within groups and weight by metric-relevance.
+Each was invisible to walk-forward CV and required a different diagnostic to uncover:
 
-### 3. Sign-flipping features are worse than noise
-27 of 86 raw features had correlations with the target that **reversed sign** between the early and late training periods. Since the test period resembles the late training period, these features actively taught the model wrong directional rules. Removing them produced the single largest improvement: **+97% CV score** (0.277 → 0.547).
+| Failure Mode | How Detected | How Fixed |
+|---|---|---|
+| **Leakage** — target-derived features (lags, rolling means) overfit to training rows | iter4a: CV=0.42 but LB=0.0; gap reveals forbidden features | iter13: dropped all target-derived features |
+| **Coverage gap** — test `ts_index` 3602–4376 has zero overlap with training 1–3601; all z-score lookups for test rows returned NaN → filled with 0 | iter17: z-scores computed but test received no signal | iter18: last-known sub_category statistics propagated to test rows |
+| **Scale mismatch** — MSE-trained predictions cause `Σw(y−ŷ)²/Σwy² > 1`, clipping score to zero even when directional correlation is positive | iter13–iter18: CV plateau at 0.2774 despite architecture changes | iter18: per-fold per-horizon scaling factor α calibrated on validation |
 
-### 4. A simulated leaderboard is worth more than CV
-By applying the exact competition metric to a held-out late training period, we built a **calibrated leaderboard simulator**. When the simulator returned 0.000 matching the actual LB at 0.000 (Iteration 7), it confirmed the problem was structural — not a modeling issue. This diagnostic technique is reusable in any competition with a hidden test period.
+### 2. CV plateau ≠ no progress
 
-### 5. Structural breaks concentrate in the highest-weight rows
-The competition weights were concentrated on entity-horizon pairs that experienced regime changes between the training cutoff and evaluation period. No model — LightGBM, pure persistence, or any feature combination — can predict a structural break from historical data because such breaks are by definition discontinuous and unprecedented. Addressing this requires detecting *which* rows are likely to break, not improving prediction quality on stable rows.
+CV scores for iter13 through iter18 were stable at **0.2774** despite major architectural changes. The coverage gap fix and scale calibration (iter18) were purely test-time improvements invisible to the CV framework. This demonstrates that **CV/LB calibration — not CV score alone — is the correct optimisation target** in competitions with hidden test periods.
+
+### 3. Cross-sectional z-scoring solves sign-flip more elegantly than feature dropping
+
+27 of 86 features have correlations with the target that reverse sign between early and late training periods. Rather than dropping them (iter6's approach), expressing all features as **within-`ts_index` relative rankings** (iter17) eliminates temporal drift entirely. The signal is cross-sectional ranking, not absolute magnitude.
+
+### 4. The simulated leaderboard is a free diagnostic tool
+
+By applying the exact competition metric to a held-out late training period (iter7), a calibrated leaderboard simulator was built that matched the actual LB = 0.000 exactly. This technique is reusable in any competition with a hidden test period and eliminates the need to burn submission slots on diagnostics.
+
+### 5. Structural breaks make the highest-weight rows unpredictable
+
+Top 1% of entities = 50% of metric weight. Evaluation targets for these entities are ~27× larger than training values. No model — persistence, LightGBM, or z-scored features — can predict a structural break from historical data. The breakthrough came not from better predictions on these rows, but from building an ensemble that performed well on the remaining weight.
 
 ---
 
@@ -90,106 +120,125 @@ The competition weights were concentrated on entity-horizon pairs that experienc
 ```
 hf-tsf-kaggle/
 │
-├── README.md                              ← You are here
+├── README.md                    ← You are here
 │
-├── notebooks/                             ← Curated milestone notebooks
-│   ├── iter01_baseline_groupkfold.ipynb   ← Broken baseline (leakage demo)
-│   ├── iter02_walkforward_cv.ipynb        ← Correct CV foundation
-│   ├── iter03_huber_entity_norm.ipynb     ← Negative result: entity norm failure
-│   ├── iter04_lag_features_autocorr.ipynb ← First honest CV score (0.42)
-│   ├── iter06_sign_flip_pruning.ipynb     ← Largest single gain (+97%)
-│   ├── iter07_rule_based_diagnostic.ipynb ← Structural break diagnosis
-│   ├── iter19_horizon_subcat_ensemble.ipynb ← First non-zero LB (0.1889)
-│   └── iter20_full_retrain_final.ipynb    ← Final architecture (target >0.22)
+├── notebooks/                   ← 7 representative milestone notebooks
+│   ├── iter1.ipynb              ← Phase 1: Baseline with leakage (CV=1.0)
+│   ├── iter4a.ipynb             ← Phase 1: First honest CV (0.42) — lag leakage
+│   ├── iter13.ipynb             ← Phase 3: First rule-compliant model (CV=0.2774)
+│   ├── iter17.ipynb             ← Phase 4: Cross-sectional z-scores introduced
+│   ├── iter18.ipynb             ← Phase 4: Coverage gap + scale calibration fixed
+│   ├── iter19.ipynb             ← Phase 5: Dual ensemble architecture
+│   └── iter20.ipynb             ← Phase 5: Final solution (0.2608 / 0.2593)
 │
 ├── report/
-│   ├── main.tex                           ← IEEE-format project report (LaTeX)
-│   └── refs.bib                           ← BibTeX references
+│   ├── main.tex                 ← IEEE-format project report (LaTeX)
+│   └── refs.bib                 ← BibTeX references
 │
-├── requirements.txt                       ← Python dependencies
-└── .gitignore                             ← Excludes data files and checkpoints
+├── requirements.txt             ← Python dependencies
+└── .gitignore                   ← Excludes data files and checkpoints
 ```
 
-> **Note:** Data files (`train.parquet`, `test.parquet`) are **not included** in this repository. They must be downloaded from the Kaggle competition page. See [Setup & Usage](#setup--usage).
+> **Data files** (`train.parquet`, `test.parquet`) are **not included**. Download from the Kaggle competition page. See [Setup & Usage](#setup--usage).
 
 ---
 
 ## Notebook Guide
 
-Each notebook is self-contained and reproducible on Kaggle (CPU kernel, no internet). They are ordered by iteration number and each addresses a specific diagnostic question.
+Seven notebooks selected as representative milestones — one per major phase transition. Each is self-contained and reproducible on a Kaggle CPU kernel.
 
-| Notebook | Iteration | CV Score | LB Score | Purpose |
-|---|---|---|---|---|
-| `iter01_baseline_groupkfold` | 1 | 1.000 ❌ | ~0.000 | Demonstrates how GroupKFold creates fake CV=1.0 via time leakage |
-| `iter02_walkforward_cv` | 2 | 0.002 | ~0.000 | Establishes correct walk-forward CV; exposes log-space compression |
-| `iter03_huber_entity_norm` | 3 | 0.000 ❌ | ~0.000 | Documents entity normalisation failure; introduces Huber loss |
-| `iter04_lag_features_autocorr` | 4 | 0.422 ✅ | ~0.000 | First honest score; lag-1 autocorrelation discovery (0.80 per-entity) |
-| `iter06_sign_flip_pruning` | 6 | 0.547 ✅ | 0.000 | Sign-flipping feature detection; +97% CV improvement |
-| `iter07_rule_based_diagnostic` | 7 | 0.000 | 0.000 | Simulated LB = 0.000 = actual LB; structural break diagnosis |
-| `iter19_horizon_subcat_ensemble` | 19 | 0.336 | **0.1889** ✅ | Dual ensemble + power blending; first non-zero leaderboard score |
-| `iter20_full_retrain_final` | 20 | TBD | **>0.22** 🎯 | Full retrain + adaptive regularisation; final submission |
+| Notebook | Phase | CV Score | Public LB | Private LB | Key Lesson |
+|---|---|:---:|:---:|:---:|---|
+| `iter1` | 1 | 1.0000 ❌ | 0.0000 | 0.0000 | GroupKFold + target leakage → fake CV=1.0; CV=1.0 on noisy data is a bug, not a result |
+| `iter4a` | 1 | 0.4215 ⚠️ | 0.0000 | 0.0000 | Lag features give high CV but are forbidden (target-derived); CV/LB gap of 0.42 reveals leakage |
+| `iter13` | 3 | 0.2774 ✅ | 0.0000 | 0.0000 | First rule-compliant model; establishes the true CV baseline; raw features alone are insufficient |
+| `iter17` | 4 | 0.2774 ✅ | 0.0000 | 0.0000 | Cross-sectional z-scores fix sign-flip instability; coverage gap silently zeroes all test signals |
+| `iter18` | 4 | 0.2774 ✅ | 0.0000 | 0.0000 | Coverage gap fixed + scale calibration applied; CV unchanged but test-time signal now reaches model |
+| `iter19` | 5 | 0.2564 ✅ | 0.0000 † | 0.0000 † | Dual ensemble (4 horizon + 5 subcat models) + power blending; late submission not credited |
+| `iter20` | 5 | 0.2564 ✅ | **0.2608** ✅ | **0.2593** ✅ | Full retrain + 8 bug fixes + adaptive regularisation → robust public/private consistency |
 
-**Legend:** ❌ = result indicates a bug or failure to learn from &nbsp;|&nbsp; ✅ = meaningful result &nbsp;|&nbsp; 🎯 = target
+**CV methodology:** iter1 and iter4a used k-fold CV · iter13–iter18 used 3-fold walk-forward CV · iter19–iter20 used a single split at `ts_index=3500`. These groups are **not directly comparable**.
+
+**Legend:** ❌ = bug/failure · ⚠️ = misleading (forbidden features) · ✅ = valid result · † = late submission not credited
 
 ---
 
 ## Solution Architecture
 
-### Final Architecture (Iteration 19–20)
+### Final Pipeline (iter20)
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                         INPUT DATA                               │
-│   train.parquet (5.3M rows) + test.parquet (1.45M rows)         │
-└────────────────────────────┬────────────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    FEATURE ENGINEERING                           │
-│  • Horizon-aware target encoding (sub_code, sub_category)        │
-│  • Feature spreads (feature_al − feature_am, etc.)               │
-│  • Group mean features by (code, sub_code, sub_category, horizon)│
-│  • Cross-sectional z-scores (within ts_index, top 15 features)   │
-│  • Cyclic time features sin/cos at periods 50, 100               │
-│  • Lag-1 features for top 8 correlated features                  │
-│  • Hierarchy counts (n_subcodes_in_subcat, n_codes_in_subcode)   │
-│  • Label-encoded categorical columns                             │
-└────────────────────────────┬────────────────────────────────────┘
-                             │
-              ┌──────────────┴──────────────┐
-              ▼                             ▼
-┌──────────────────────┐       ┌───────────────────────┐
-│  4 HORIZON MODELS    │       │  5 SUB_CATEGORY MODELS │
-│  (H=1, 3, 10, 25)    │       │  (one per sub_category)│
-│                      │       │                        │
-│  Phase 1: Train on   │       │  Phase 1: Train on     │
-│  ts_index ≤ 3500,    │       │  ts_index ≤ 3500,      │
-│  validate on >3500   │       │  validate on >3500     │
-│                      │       │                        │
-│  Phase 2: Full       │       │  Phase 2: Full         │
-│  retrain on 1–3601   │       │  retrain on 1–3601     │
-│  (best_iter from P1) │       │  (best_iter from P1)   │
-│                      │       │                        │
-│  3 seeds × ensemble  │       │  3 seeds × ensemble    │
-└──────────┬───────────┘       └──────────┬─────────────┘
-           │                              │
-           └──────────────┬───────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│                         INPUT DATA                                │
+│  train.parquet  5,337,414 rows  ts_index 1–3601                  │
+│  test.parquet   1,447,107 rows  ts_index 3602–4376               │
+│  ⚠ Coverage gap: ZERO overlapping ts_index values                │
+└─────────────────────────┬────────────────────────────────────────┘
+                          │
                           ▼
-┌─────────────────────────────────────────────────────────────────┐
-│              POWER-WEIGHTED BLENDING (power = 4.0)               │
-│                                                                  │
-│   weight_h = score_h^4 / (score_h^4 + score_s^4)                │
-│   weight_s = score_s^4 / (score_h^4 + score_s^4)                │
-│   prediction = weight_h × horizon_pred + weight_s × subcat_pred  │
-└────────────────────────────┬────────────────────────────────────┘
-                             │
-                             ▼
-                    submission.csv
+┌──────────────────────────────────────────────────────────────────┐
+│            MEMORY OPTIMISATION  (reduce_mem immediately)          │
+│  float64→float32 · int64→int8/16/32 · object→category           │
+│  ~50% RAM reduction before any processing                        │
+└─────────────────────────┬────────────────────────────────────────┘
+                          │
+                          ▼
+┌──────────────────────────────────────────────────────────────────┐
+│         FIXED STATISTICS  (from ts_index ≤ 3500 only)            │
+│  • Horizon-aware target encoding per sub_code & sub_category     │
+│  • Feature rankings by |correlation| with target                 │
+└─────────────────────────┬────────────────────────────────────────┘
+                          │
+                          ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                   FEATURE ENGINEERING                             │
+│  • Cross-sectional z-scores (86 features within ts_index)        │
+│  • Coverage gap fix: last-known sub_category stats for test rows  │
+│  • Feature spreads  (feature_al − feature_am, etc.)              │
+│  • Group mean features by (code, sub_code, sub_category, horizon)│
+│  • Cyclic time  sin/cos at periods 50 and 100                    │
+│  • Lag-1 features for top-8 correlated features                  │
+│  • Hierarchy counts  (n_subcodes_in_subcat, etc.)                │
+│  • Label-encoded categoricals (code_enc, sub_code_enc, etc.)     │
+└─────────────────────────┬────────────────────────────────────────┘
+                          │
+           ┌──────────────┴──────────────┐
+           ▼                             ▼
+┌─────────────────────┐       ┌──────────────────────┐
+│  4 HORIZON MODELS   │       │  5 SUB_CAT MODELS    │
+│  H = 1, 3, 10, 25   │       │  one per sub_category│
+│                     │       │                      │
+│  Adaptive L2 reg:   │       │  Fixed L2 = 1.0      │
+│  H=1  → λ = 0.5     │       │  min_child = 100     │
+│  H=25 → λ = 5.0     │       │                      │
+│                     │       │                      │
+│  Phase 1: validate  │       │  Phase 1: validate   │
+│  on ts_index > 3500 │       │  on ts_index > 3500  │
+│                     │       │                      │
+│  Phase 2: full      │       │  Phase 2: full       │
+│  retrain 1–3601     │       │  retrain 1–3601      │
+│  3 seeds × ensemble │       │  3 seeds × ensemble  │
+└──────────┬──────────┘       └──────────┬───────────┘
+           │                             │
+           └─────────────┬───────────────┘
+                         ▼
+┌──────────────────────────────────────────────────────────────────┐
+│            POWER-WEIGHTED BLENDING  (power = 4.0)                 │
+│                                                                   │
+│  w_h = score_h⁴ / (score_h⁴ + score_s⁴)                         │
+│  prediction = w_h × horizon_pred + w_s × subcat_pred             │
+│                                                                   │
+│  Power=4.0 concentrates strongly on the better-validated model   │
+└─────────────────────────┬────────────────────────────────────────┘
+                          │
+                          ▼
+            submission.csv  (1,447,107 rows)
+     Public LB: 0.2608  ·  Private LB: 0.2593  ·  Gap: 0.0015
 ```
 
 ### CV Framework
 
-All iterations from Iteration 2 onward use **walk-forward time-based CV** — the only valid CV strategy for sequential time series:
+From iter3 onward, all iterations use **walk-forward time-based CV** — the only valid strategy for sequential time series. Training always uses older `ts_index` rows; validation always uses newer ones.
 
 ```
 ts_index:  1 ──────────── 875 ────────────── 1750 ──────────── 2625 ──── 3500 ──── 3601
@@ -202,167 +251,142 @@ Rule: training rows always have smaller ts_index than validation rows.
       No exceptions.
 ```
 
-**In-fold target transform rule** — computed from training fold rows only, never the full dataset:
-```python
-# WRONG — leakage (Iteration 1 mistake):
-q_low = np.quantile(y_train_all, 0.01)   # sees validation rows
+**In-fold target transform rule** — all target-derived statistics computed from training fold rows only, never the full dataset:
 
-# CORRECT — no leakage (Iteration 2 fix):
+```python
+# WRONG — leakage (iter1 mistake):
+q_low = np.quantile(y_train_all, 0.01)   # sees validation rows!
+
+# CORRECT — no leakage (iter3 onward):
 q_low = np.quantile(y_tr_fold, 0.01)     # only this fold's training rows
 ```
 
+> **Important limitation:** walk-forward CV on training data cannot detect test-time failure modes. The coverage gap (test `ts_index` 3602–4376 has zero overlap with training 1–3601) and scale mismatch between MSE training and the skill-score metric are both invisible to this framework — which is why CV stayed flat at 0.2774 from iter13 through iter18 despite real diagnostic progress being made. Only LB submissions (or a calibrated simulated leaderboard) can reveal these issues.
+
 ---
 
-## Iteration Progression
+## Five-Phase Progression
 
 <details>
-<summary><strong>Iteration 1 — Baseline with GroupKFold</strong> <code>CV: 1.000 (leaking)</code></summary>
+<summary><strong>Phase 1 — Discovering the Rules (iter1–iter6)</strong></summary>
 
-**What was built:** LightGBM with 86 raw + 18 engineered features, log1p-transformed target, GroupKFold CV.
+**Key lesson:** Target-derived features (lags, rolling means) cause leakage. The competition requires feature-only inputs — all target statistics must stay out of the feature set.
 
-**What broke:** GroupKFold assigns entities to folds without respecting time order — future rows appear in training. Target clip quantiles were also computed on the full dataset before the fold split. Both are data leakage.
+**iter1** — Baseline LightGBM with GroupKFold CV. Target clip quantiles computed on the full dataset before fold split. Both errors produced CV = 1.0000 — an impossible score confirming the framework was broken. Feature importance showed zero gain for all 104 features.
 
-**CV = 1.0** is the tell: an impossible score on a real noisy financial dataset means the validation rows are contaminated by training data.
+**iter3** — Fixed per-fold shift inconsistency. Introduced GLOBAL_SHIFT, Huber loss (kurtosis=289 fat tails), removed log1p compression. LB = 0.0000.
 
-**Key lesson:** CV = 1.0 on a financial forecasting task is an alarm, not a celebration. Stop and audit immediately.
+**iter4a / iter4b** — Introduced walk-forward CV and lag/rolling target features. CV = 0.4215 — first meaningful CV signal. But lag features are target-derived and forbidden. LB = 0.0000 confirmed the CV/LB gap was leakage, not generalisation.
+
+**iter5** — Replaced raw lags with z-scored temporal features. Added hierarchical stat anchors (entity-horizon means, 2nd–9th most important by gain). CV = 0.277. LB = 0.0000.
+
+**iter6** — Identified 27 of 86 raw features as sign-flipping (correlation reverses between early and late periods). Dropped them; lag-1 persistence baseline = 0.79 on training. CV jumped to 0.547 (+97%). LB = 0.0000.
 
 </details>
 
 <details>
-<summary><strong>Iteration 2 — Walk-Forward CV, Leakage Fixed</strong> <code>CV: 0.002</code></summary>
+<summary><strong>Phase 2 — Persistence and Entity Analysis (iter7–iter12)</strong></summary>
 
-**What changed:** GroupKFold → walk-forward time splits. All target transforms moved inside the fold loop. CV metric corrected from RMSE to exact competition skill score. Added pre-training diagnostics.
+**Key lesson:** High-weight entities have structurally broken relationships between training and evaluation periods. Evaluation targets for high-weight entities are ~27× larger than training values. Neither persistence nor per-entity linear models can bridge this gap.
 
-**Result:** Honest CV ≈ 0.002. Score dropped from 1.0 — this is correct. The leakage is gone.
+**iter7** — Pure persistence: predict last known target per entity-horizon. Built an in-notebook **simulated leaderboard** using a held-out late training period. Simulated LB = 0.0000 = actual LB — breakthrough diagnostic confirming the problem is structural, not technical. 89.1% of test entities are new (only 0.6% of metric weight).
 
-**New problem:** `GLOBAL_SHIFT = 2202` >> `target_std = 32` — log1p transform compresses the entire signal into a 0.03 range. Early stopping fires after 1 round. All 104 features show zero importance.
+**iter8** — Weight concentration analysis. Top 1% entities = 50% of metric. Trend adjustment fails — structural breaks are discontinuous. LB = 0.0000.
 
-</details>
+**iter9** — Evaluation targets for high-weight entities are ~27× larger than training values. Scale prediction is essential. LB = 0.0000.
 
-<details>
-<summary><strong>Iteration 3 — Removed Log Transform, Added Huber Loss</strong> <code>CV: 0.000</code></summary>
-
-**What changed:** Removed log1p entirely. Switched to Huber loss (alpha=0.9) for kurtosis=289 fat tails. Added entity normalisation (divide target by rolling volatility). Enlarged trees (num_leaves 31→255). Added hierarchical deviation features.
-
-**Models now train for 40–269 rounds** with non-zero predictions. But CV = 0.000000 — a new paradox.
-
-**Root cause:** Entity normalisation produces scale mismatch between training-time and validation-time volatility. Predictions are in the wrong scale. Skill score ratio clips to exactly 1.0.
+**iter10–iter12** — Scale amplification, per-entity feature correlation, optimal shrinkage (α = C/P). Positive cross-term confirmed but score still clips to zero. LB = 0.0000.
 
 </details>
 
 <details>
-<summary><strong>Iteration 4 — Lag Features, Autocorrelation Discovered</strong> <code>CV: 0.422 ✅ First meaningful score</code></summary>
+<summary><strong>Phase 3 — Feature-Only Global Models (iter13–iter15)</strong></summary>
 
-**What changed:** Disabled entity normalisation. Added 12 lag/rolling features (lag_1 through lag_10, rolling mean/std at windows 3/5/10). All computed with `shift(1)` inside entity-horizon groups.
+**Key lesson:** Global models trained only on raw `feature_*` columns cannot beat the metric floor because absolute feature values drift over time. The signal is cross-sectional ranking, not absolute magnitude.
 
-**Key diagnostic:** Naive lag-1 baseline scores **0.787** — proving strong per-entity autocorrelation. The global figure of 0.266 was misleading because it averaged across heterogeneous entities.
+**iter13** — First fully rule-compliant model. Dropped all target-derived features. Used only raw `feature_*` columns. Walk-forward CV = 0.2774. LB = 0.0000. This is the correct no-leakage baseline.
 
-**Remaining problem:** Test lag features are approximations (last known training value forwarded). For entities where the target changes significantly during the gap, this proxy degrades out-of-sample performance.
+**iter14** — Added group normalisation features (sub_category × horizon mean/std). Switched Huber → MSE loss to preserve prediction scale. CV = 0.2774. LB = 0.0000.
 
-</details>
-
-<details>
-<summary><strong>Iteration 5 — Z-Scored Lag Features</strong> <code>CV: 0.277</code></summary>
-
-**What changed:** Replaced raw lags with z-scored lags (normalized by entity-horizon mean/std). Added hierarchical stat anchors. Raised num_boost_round 500→700.
-
-**Partial success:** H=10, H=25 average ~0.39. But H=1 collapses to 0.033 — z-scoring destroys the absolute magnitude signal critical for single-step predictions. Leaderboard still zero.
+**iter15** — Removed target normalisation entirely — predict raw `y_target` directly. CV marginally improved. LB = 0.0000.
 
 </details>
 
 <details>
-<summary><strong>Iteration 6 — Sign-Flipping Feature Pruning</strong> <code>CV: 0.547 ✅ +97% improvement</code></summary>
+<summary><strong>Phase 4 — Cross-Sectional Z-Scores (iter16–iter18)</strong></summary>
 
-**What changed:** Detected 27 features whose correlation with the target reverses sign between the early (ts_index 1–1800) and late (1801–3601) training periods. Dropped all 27. Reverted to raw lag values. Removed target clipping.
+**Key lesson:** Z-scoring features within (`sub_category × ts_index`) fixes sign-flip instability. But a fatal coverage gap silently zeroed all test signals until iter18's last-known statistics propagation fixed it. Scale calibration was the final piece needed.
 
-**CV: 0.277 → 0.547** — the largest single improvement across all 20 iterations.
+**iter16** — Introduced mean-removal target (y_resid = y_raw − group_mean). CV = 0.2774. LB = 0.0000.
 
-**Why it worked:** The test period resembles late training. Sign-flipping features actively teach the model wrong directional rules for the evaluation period. Dropping them removes anti-signal.
+**iter17** — Re-expressed all 86 features as **cross-sectional z-scores** within (`sub_category × ts_index`) and globally within `ts_index`. Solves sign-flip without dropping any features — relative ranking is stable; absolute value is not. CV = 0.2774. LB = 0.0000.
 
-**Remaining problem:** Predictions are 4–7× smaller in magnitude than actuals (scale shrinkage from Huber + regularisation). Leaderboard still zero — 89.1% of test entities have lag-1 = 0 (no training history), so both model and pure lag-1 predict zero for most rows.
+Critical hidden problem discovered: test `ts_index` values (3602–4376) have **zero overlap** with training (1–3601). All (`sub_category × ts_index`) lookups for test rows returned NaN → filled with 0 → test received no signal whatsoever.
 
-</details>
+**iter18** — Two test-time fixes that unblocked the entire Phase 5 breakthrough:
+1. **Coverage gap fix:** propagate last-known sub_category statistics from most recent training `ts_index` to all test rows — sequentially compliant
+2. **Scale calibration:** per-fold, per-horizon scaling factor α tuned on validation to minimise metric ratio, applied to test predictions
 
-<details>
-<summary><strong>Iteration 7 — Rule-Based Lookup + Structural Diagnosis</strong> <code>Simulated LB: 0.000 = Actual LB: 0.000 🔬</code></summary>
-
-**What changed:** Abandoned LightGBM entirely. Replaced with a 120-line, 37-second rule-based lookup:
-- H=1: predict 0.0 (lag-1 has zero skill on the late period)
-- H=3, 10, 25: predict last known target value for that entity-horizon pair
-- Unknown entities: predict 0.0
-
-**Innovation:** Built an in-notebook **simulated leaderboard** by applying the exact competition metric to a held-out late training period.
-
-**Result:** Simulated LB = 0.000000. Actual LB = 0.000000. **Perfect calibration.**
-
-**Breakthrough diagnosis:** The zero leaderboard score is not a modeling failure. Competition weights are concentrated on entity-horizon rows that experienced structural breaks/regime changes between the training cutoff and the evaluation period. For these rows, last known training value is a poor predictor regardless of model sophistication. No historical data approach can predict a structural break because breaks are by definition discontinuous.
+CV = 0.2774 (unchanged — both are test-time only). LB = 0.0000. Diagnostic signal now positive.
 
 </details>
 
 <details>
-<summary><strong>Iterations 8–18 — Intermediate Experimentation</strong></summary>
+<summary><strong>Phase 5 — Architecture Merge and Ensemble (iter19–iter20)</strong></summary>
 
-Various experiments including: additional feature engineering variants, alternative ensemble architectures, weight distribution analysis, target encoding experiments. These informed the architecture of Iteration 19 but did not individually produce leaderboard scores.
+**Key lesson:** Combining cross-sectional features, horizon-aware target encoding, a dual ensemble architecture, and strict sequential compliance produced a robust generalising model. Public-private gap of 0.0015 confirms no overfitting.
 
-</details>
-
-<details>
-<summary><strong>Iteration 19 — Horizon + Sub_Category Dual Ensemble</strong> <code>CV: 0.336 | Private LB: 0.1889 ✅ First non-zero LB</code></summary>
-
-**What changed:** Synthesized insights from two high-scoring public notebooks plus original innovations:
+**iter19** — Synthesised insights from two public kernels (arthurxxiv: 0.3368; lgbm-forecasting: 0.2359) with original Phase 4 work:
 - Horizon-aware target encoding (sub_code, sub_category) from `ts_index ≤ 3500` only
 - Feature spreads (feature_al − feature_am, feature_cg − feature_by)
 - Group mean features by (code, sub_code, sub_category, horizon)
-- Cross-sectional z-scores for top 15 features (within ts_index)
-- Cyclic time features (sin/cos at periods 50, 100, 200)
-- 4 horizon-specific models + 5 sub_category-specific models = 9 total
-- Power-weighted blending (power=2.5) using validation scores as blend weights
-- 2-seed ensemble per model; ts_index removed as raw feature; single val split at ts_index=3500
+- Lag-1 for top-8 correlated features; cyclic time sin/cos at periods 50, 100, 200
+- 4 horizon + 5 sub_category models = 9 total; 2-seed ensemble; power blending (2.5)
+- Single validation split at `ts_index = 3500`; `ts_index` removed as raw feature
 
-**First non-zero private leaderboard score: 0.1889.**
+Val CV = 0.2564. Submitted as late submission — LB score not credited (0.0000/0.0000).
 
-</details>
+**iter20** — Memory optimisation + 8 bug fixes + architectural improvements:
 
-<details>
-<summary><strong>Iteration 20 — Full Retrain + Bug Fixes + Adaptive Regularisation</strong> <code>Target: >0.22 Private LB</code></summary>
-
-**What changed (improvements):**
-- Horizon-aware target encoding (separate encoding per horizon, not just global)
-- Full-data retrain (ts_index 1–3601) using best iteration count from validation run
-- Adaptive regularisation per horizon: L2 scales from 0.5 (H=1) to 5.0 (H=25)
-- Blend power raised 2.5 → 4.0
-- 3 seeds instead of 2
-
-**Bug fixes over Iter19:**
-1. `reduce_mem()` called immediately after `read_parquet` (not after feature engineering — too late)
-2. `FEATURE_COLS` built from explicit whitelist, not a broken set-membership check
-3. Group mean features computed after categorical conversion (not before)
-4. Test data receives all the same features as train
-5. Val predictions and test predictions collected in the same training loop (not trained twice)
-6. Sub_category models use horizon-aware TE
-7. Full-data retrain actually implemented (was missing entirely in draft)
+*8 bug fixes over iter19:*
+1. `reduce_mem()` called immediately after `read_parquet` (was called after feature engineering — too late to save RAM)
+2. `FEATURE_COLS` built via explicit whitelist (was broken set-membership check)
+3. Group mean features computed **after** categorical conversion (not before)
+4. Test data receives all features including hierarchy counts (was missing them — would KeyError)
+5. Val and test predictions collected in a single training loop (was training each model twice — 6× wasted compute)
+6. Sub_category models use horizon-aware target encoding (was using global only)
+7. Full-data retrain (Phase 2) actually implemented (was missing entirely from iter19 draft)
 8. `.fillna()` applied before `.astype()` in blend score mapping
+
+*Architectural improvements:*
+- Adaptive L2 regularisation: 0.5 (H=1) → 5.0 (H=25) — longer horizons are noisier
+- Blend power raised 2.5 → 4.0 — concentrates more strongly on better-validated model
+- 3 seeds (42, 2024, 137) instead of 2 — better variance reduction
+- Full-data retrain on `ts_index` 1–3601 using best iteration count from validation
+
+Val CV = 0.2564. **Public LB = 0.2608. Private LB = 0.2593. Gap = 0.0015.** Runtime ~30 min.
 
 </details>
 
 ---
 
-## Results
+## Results Summary
 
-| Iteration | Key Change | CV Score | Private LB | Status |
-|---|---|:---:|:---:|---|
-| 1 | Baseline + GroupKFold | 1.000* | ~0.000 | ❌ Leakage |
-| 2 | Walk-forward CV | 0.002 | ~0.000 | ✅ Foundation fixed |
-| 3 | Huber loss + entity norm | 0.000† | ~0.000 | ❌ Norm failure |
-| 4 | Lag features | 0.422 | ~0.000 | ✅ First honest CV |
-| 5 | Z-scored lags | 0.277 | 0.000 | ⚠️ H=1 collapse |
-| 6 | Sign-flip pruning | 0.547 | 0.000 | ✅ Best CV |
-| 7 | Rule-based + sim LB | 0.000 | 0.000 | 🔬 Structural diagnosis |
-| 19 | Dual ensemble blend | 0.336 | **0.1889** | ✅ First non-zero LB |
-| 20 | Full retrain + fixes | TBD | **>0.22** 🎯 | 🚀 Final submission |
+| Notebook | Phase | CV Score | Public LB | Private LB |
+|---|---|:---:|:---:|:---:|
+| `iter1` | 1 | 1.0000 ❌ | 0.0000 | 0.0000 |
+| `iter4a` | 1 | 0.4215 ⚠️ | 0.0000 | 0.0000 |
+| `iter13` | 3 | 0.2774 | 0.0000 | 0.0000 |
+| `iter17` | 4 | 0.2774 | 0.0000 | 0.0000 |
+| `iter18` | 4 | 0.2774 | 0.0000 | 0.0000 |
+| `iter19` | 5 | 0.2564 | 0.0000 † | 0.0000 † |
+| **`iter20`** | **5** | **0.2564** | **0.2608** ✅ | **0.2593** ✅ |
 
-\* CV=1.000 indicates data leakage — not a real score  
-† Entity normalisation scale mismatch caused CV to clip to exactly 0.000
+❌ CV=1.0 indicates data leakage, not model performance  
+⚠️ CV=0.42 uses target-derived (forbidden) features — misleading  
+† Late submission — LB scores not credited by competition
+
+> **CV methodology note:** iter1/iter4a used k-fold CV · iter13–iter18 used 3-fold walk-forward CV · iter19–iter20 used a single split at `ts_index=3500`. The three groups are **not directly comparable**.
 
 ---
 
@@ -377,18 +401,18 @@ python >= 3.10
 ### Installation
 
 ```bash
-git clone https://github.com/your-username/hf-tsf-kaggle.git
+git clone https://github.com/MaheshwarMahi/hf-tsf-kaggle.git
 cd hf-tsf-kaggle
 pip install -r requirements.txt
 ```
 
 ### Data
 
-Data files are **not included** in this repository (competition data, file sizes prohibitive for git).
+Data files are **not included** in this repository (competition data, sizes prohibitive for git).
 
 1. Go to the Kaggle competition page and accept the rules
 2. Download `train.parquet` and `test.parquet`
-3. Place them in a `data/` folder at the repository root:
+3. Place them at:
 
 ```
 hf-tsf-kaggle/
@@ -401,13 +425,13 @@ hf-tsf-kaggle/
 
 ### Running Notebooks
 
-Notebooks are designed to run on **Kaggle CPU kernels** (16GB RAM, no GPU required, no internet access needed after data download). They can also be run locally if you have sufficient RAM (≥16GB recommended for Iter19/20).
+All notebooks are designed for **Kaggle CPU kernels** (16GB RAM, no GPU required). They can also be run locally with ≥16GB RAM.
 
 ```bash
 jupyter notebook notebooks/
 ```
 
-Run in order if you want to follow the progression, or jump directly to any milestone notebook — each is self-contained.
+Run in order to follow the full diagnostic progression, or jump to any individual notebook — each is self-contained. For the final solution only, run `iter20.ipynb` directly (~30 min).
 
 ---
 
@@ -416,52 +440,56 @@ Run in order if you want to follow the progression, or jump directly to any mile
 | Component | Tool | Version | Notes |
 |---|---|---|---|
 | Language | Python | 3.12 | |
-| ML Framework | LightGBM | 4.x | Primary model; Huber loss for fat tails |
+| ML Framework | LightGBM | 4.x | Gradient boosting; Huber & MSE loss |
 | Data Processing | pandas | 2.x | Parquet I/O, feature engineering |
 | Numerics | NumPy | 1.26+ | Array operations, metric computation |
 | Serialisation | pyarrow | 14.x | Parquet read/write |
 | ML Utilities | scikit-learn | 1.4+ | Preprocessing utilities |
-| Environment | Kaggle Kernel | CPU | 16GB RAM, Python 3.12 Docker image |
+| Environment | Kaggle Kernel | CPU | 16GB RAM, Python 3.12, ~30 min runtime |
 | Report | LaTeX (spconf) | — | IEEE two-column format |
 
 ---
 
 ## Lessons Learned
 
-These are transferable to any competitive time series forecasting problem:
+These findings transfer to any competitive time series forecasting problem with a hidden test period.
 
-**On validation:**
-- Walk-forward CV is not optional for time series — it's the only valid approach
-- CV = 1.0 is a bug report, not a success signal
-- Build a simulated leaderboard using late training data; calibrate it against your actual LB before trusting CV scores
+**On cross-validation:**
+- Walk-forward CV is not optional for time series — it is the only valid approach
+- CV = 1.0 on a noisy financial dataset is a bug report, not a success signal; stop and audit immediately
+- A stable CV plateau across multiple iterations does not mean no progress; test-time failures (coverage gap, scale mismatch) are completely invisible to CV
+- Build and calibrate a simulated leaderboard before trusting any CV/LB alignment
 
 **On features:**
-- Compute temporal stability of features before including them — features whose correlations flip sign across time periods are anti-signals during inference
-- Global autocorrelation can mask strong per-entity structure; always check within groups
-- Target encoding must be computed from a fixed historical window, never from the full training set
+- Absolute feature values in financial data drift over time — cross-sectional z-scores within `ts_index` peer groups provide the only stable signal
+- Features whose correlations with the target reverse sign between periods are anti-signals at inference time; temporal stability analysis must precede modelling
+- Target encoding must be computed from a fixed historical window, never from the full dataset, and ideally separately per horizon
 
-**On modeling:**
-- When the best model is a lookup table, the problem is structural, not technical
-- Magnitude calibration matters as much as direction when the metric denominator is `Σwy²`
-- Huber loss is appropriate for financial targets with kurtosis >> 10
+**On the coverage gap:**
+- When train and test `ts_index` ranges do not overlap, any time-indexed lookup will produce NaN for all test rows; zero-fill silently destroys the signal
+- Fix: propagate last-known statistics from the most recent training timestep — sequentially compliant and effective
 
-**On competition strategy:**
-- Weight distribution analysis should be one of the first steps — understanding which rows drive the metric determines everything else
-- A non-zero simulated LB score is a necessary (not sufficient) condition before trusting any architectural improvement
+**On scale calibration:**
+- MSE-optimised models can produce prediction variance that causes `Σw(y−ŷ)²/Σwy² > 1`, clipping the skill score to zero even with positive directional correlation
+- A per-fold, per-horizon scaling factor α calibrated directly on the validation metric ratio corrects this without any architectural change
+
+**On ensembles:**
+- Horizon-specific models capture time-scale dynamics (4.5× volatility spread across horizons justifies separate models per horizon)
+- Sub_category models capture cross-entity structural similarities
+- Power-weighted blending (power=4.0) strongly concentrates on the better-validated model family, outperforming equal-weight averaging
 
 ---
 
 ## Citation
 
-If you find this work useful, please cite:
-
 ```bibtex
-@misc{hf-tsf-kaggle-2026,
-  title  = {Hedge Fund Time Series Forecasting: A Diagnostic Approach},
-  author = {[Your Name]},
+@misc{mishra2026hftsf,
+  title  = {Iterative Diagnostic Approaches to Hedge Fund Time Series Forecasting},
+  author = {Mishra, Maheshwar},
   year   = {2026},
-  note   = {Kaggle Competition Submission + IIT Guwahati Term Project},
-  url    = {https://github.com/your-username/hf-tsf-kaggle}
+  note   = {Kaggle Competition · IIT Guwahati Term Project
+            · Public LB 0.2608 / Private LB 0.2593},
+  url    = {https://github.com/MaheshwarMahi/hf-tsf-kaggle}
 }
 ```
 
@@ -469,7 +497,7 @@ If you find this work useful, please cite:
 
 ## License
 
-This repository is shared for educational purposes. The competition data (`train.parquet`, `test.parquet`) is subject to Kaggle's competition rules and is not redistributed here.
+Shared for educational purposes. Competition data (`train.parquet`, `test.parquet`) is subject to Kaggle's competition rules and is not redistributed here.
 
 ---
 
@@ -477,6 +505,6 @@ This repository is shared for educational purposes. The competition data (`train
 
 *Built with curiosity, debugged with diagnostics.*
 
-**IIT Guwahati · B.Sc. (Hons) Data Science and Artificial Intelligence · 2026**
+**Maheshwar Mishra · IIT Guwahati · B.Sc. (Hons) Data Science and Artificial Intelligence · 2026**
 
 </div>

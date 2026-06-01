@@ -35,9 +35,11 @@
 
 ## Overview
 
-This repository documents a full end-to-end solution for a **hedge fund time series forecasting Kaggle competition**, progressing through 20 iterations across 5 distinct phases over ~6 weeks. The competition required predicting a continuous financial target across thousands of entity-horizon pairs in a future evaluation period completely hidden from participants.
+This repository documents a full end-to-end solution for a **hedge fund time series forecasting Kaggle competition**, progressing through 20 iterations across 5 distinct phases. This was undertaken as a **term project** rather than a competitive entry — the goal was to reach a technically sound, well-understood solution rather than to win. Work began after the official competition deadline; from Iteration 7 onward, all submissions were made as **late submissions** that do not count toward official leaderboard rankings, which is why the final score of 0.2608 did not move the leaderboard standing despite being a strong result.
 
-Three independent failure modes — data leakage, a coverage gap between train and test time periods, and scale calibration mismatch — kept every submission at zero for the first 18 iterations. Each was invisible to standard cross-validation and required targeted diagnostic work to uncover. Resolving all three in sequence produced the final result: **Public LB 0.2608 / Private LB 0.2593**, with a public-private gap of just 0.0015 — confirming robust generalisation with no overfitting.
+Three independent failure modes — data leakage, a coverage gap between train and test time periods, and scale calibration mismatch — kept every submission at zero for the first 18 iterations. Each was invisible to standard cross-validation and required targeted diagnostic work to uncover. Resolving all three in sequence produced the final result: **Public LB 0.2608 / Private LB 0.2593**, with a public-private gap of just 0.0015 — confirming robust generalisation with no overfitting. 
+
+Iter19 marked the first breakthrough with a private LB of 0.1889, and iter20 consolidated this to 0.2608 public / 0.2593 private.
 
 The most transferable result of this project is not the score, but the **diagnostic methodology**: a repeatable framework for identifying when ML failures are structural rather than technical.
 
@@ -73,13 +75,14 @@ The denominator is `Σw·y²` — **not** `Σw·(y−ȳ)²`. This means:
 
 | Version | Notebook | Public LB | Private LB | Notes |
 |---|---|:---:|:---:|---|
-| V19–V21 | iter1–iter18 | 0.0000 | 0.0000 | All earlier submissions |
-| V22 | iter19 | 0.0000 | 0.0000 | Late submission — not credited |
+| V3–V21 | iter1–iter18 | 0.0000 | 0.0000 | All earlier submissions |
+| V22 | iter19 | 0.0000 | **0.1889** | First non-zero LB (private only) |
 | **V23** | **iter20** | **0.2608** | **0.2593** | **Final · gap = 0.0015** |
 
 > **+38% relative improvement** from first breakthrough architecture (iter19) to final submission (iter20).
 > Public-private gap of **0.0015** is the hallmark of a well-generalising model with no overfitting.
-> Competitive against top public solutions: 0.2608 vs best known 0.3368 — strong result for a solo project with strict sequential rule compliance.
+> Competitive against top public solutions: 0.2608 vs best known 0.3368 — strong for a solo, post-deadline term project with strict sequential rule compliance.
+> **Note on leaderboard position:** All submissions from iter7 onward were late submissions made after the official competition deadline. Scores are visible on Kaggle but do not affect official rankings.
 
 ---
 
@@ -154,12 +157,12 @@ Seven notebooks selected as representative milestones — one per major phase tr
 | `iter13` | 3 | 0.2774 ✅ | 0.0000 | 0.0000 | First rule-compliant model; establishes the true CV baseline; raw features alone are insufficient |
 | `iter17` | 4 | 0.2774 ✅ | 0.0000 | 0.0000 | Cross-sectional z-scores fix sign-flip instability; coverage gap silently zeroes all test signals |
 | `iter18` | 4 | 0.2774 ✅ | 0.0000 | 0.0000 | Coverage gap fixed + scale calibration applied; CV unchanged but test-time signal now reaches model |
-| `iter19` | 5 | 0.2564 ✅ | 0.0000 † | 0.0000 † | Dual ensemble (4 horizon + 5 subcat models) + power blending; late submission not credited |
+| `iter19` | 5 | 0.2564 ✅ | 0.0000 † | 0.1889 | Dual ensemble (4 horizon + 5 subcat models) + power blending |
 | `iter20` | 5 | 0.2564 ✅ | **0.2608** ✅ | **0.2593** ✅ | Full retrain + 8 bug fixes + adaptive regularisation → robust public/private consistency |
 
 **CV methodology:** iter1 and iter4a used k-fold CV · iter13–iter18 used 3-fold walk-forward CV · iter19–iter20 used a single split at `ts_index=3500`. These groups are **not directly comparable**.
 
-**Legend:** ❌ = bug/failure · ⚠️ = misleading (forbidden features) · ✅ = valid result · † = late submission not credited
+**Legend:** ❌ = bug/failure · ⚠️ = misleading (forbidden features) · ✅ = valid result · † = First non-zero LB (private = 0.1889); dual ensemble architecture confirmed working; public = 0.0000 due to split distribution
 
 ---
 
@@ -344,7 +347,7 @@ CV = 0.2774 (unchanged — both are test-time only). LB = 0.0000. Diagnostic sig
 - 4 horizon + 5 sub_category models = 9 total; 2-seed ensemble; power blending (2.5)
 - Single validation split at `ts_index = 3500`; `ts_index` removed as raw feature
 
-Val CV = 0.2564. Submitted as late submission — LB score not credited (0.0000/0.0000).
+Val CV = 0.2564. First non-zero leaderboard score: Private LB = 0.1889, Public LB = 0.0000. The private score breakthrough confirmed the dual ensemble architecture was working — the public half scoring zero is likely a quirk of the 25% public split not capturing the same high-weight rows that the private 75% did.
 
 **iter20** — Memory optimisation + 8 bug fixes + architectural improvements:
 

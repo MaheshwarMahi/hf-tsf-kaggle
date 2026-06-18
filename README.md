@@ -382,12 +382,12 @@ Val CV = 0.2564. **Public LB = 0.2608. Private LB = 0.2593. Gap = 0.0015.** Runt
 | `iter13` | 3 | 0.2774 | 0.0000 | 0.0000 |
 | `iter17` | 4 | 0.2774 | 0.0000 | 0.0000 |
 | `iter18` | 4 | 0.2774 | 0.0000 | 0.0000 |
-| `iter19` | 5 | 0.2564 | 0.0000 † | 0.0000 † |
+| `iter19` | 5 | 0.2564 | 0.0000 † | **0.1889** |
 | **`iter20`** | **5** | **0.2564** | **0.2608** ✅ | **0.2593** ✅ |
 
 ❌ CV=1.0 indicates data leakage, not model performance  
 ⚠️ CV=0.42 uses target-derived (forbidden) features — misleading  
-† Late submission — LB scores not credited by competition
+† Public LB still zero - Public LB have only 30% data
 
 > **CV methodology note:** iter1/iter4a used k-fold CV · iter13–iter18 used 3-fold walk-forward CV · iter19–iter20 used a single split at `ts_index=3500`. The three groups are **not directly comparable**.
 

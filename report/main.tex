@@ -1,0 +1,540 @@
+% ==========================================================
+% Hedge Fund Time Series Forecasting — Term Project Report
+% Trimester 8, IIT Guwahati
+% ==========================================================
+
+\documentclass{article}
+\usepackage{spconf,amsmath,amssymb,graphicx,hyperref}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{enumitem}
+\usepackage{stfloats}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, decorations.pathreplacing}
+
+\def\x{{\mathbf x}}
+\def\L{{\cal L}}
+
+% -------------------------------------------------------
+\title{Iterative Diagnostic Approaches to Hedge Fund
+       Time Series Forecasting: A Kaggle Competition Study}
+
+\name{Maheshwar Mishra (Roll Number: 23035010423)}
+
+\address{
+  Term Project Report, Trimester 8 \\
+  B.Sc.\ (Honours) Data Science and Artificial Intelligence \\
+  Indian Institute of Technology Guwahati, India \\
+  \texttt{m.maheshwar@op.iitg.ac.in}
+}
+% -------------------------------------------------------
+
+\begin{document}
+\ninept
+\maketitle
+
+% ----------------------------------------------------------
+\begin{abstract}
+This report presents a 20-iteration, five-phase systematic study of a Kaggle
+time series forecasting competition hosted by a hedge fund, offering \$10{,}000
+across the top-five teams. The task requires predicting a continuous target for
+entity-horizon pairs over a test period with zero timestamp overlap with training
+(train: $ts\_index$ 1--3601; test: 3602--4376). Three structural challenges kept
+all 18 initial submissions at a leaderboard score of 0.0000: (a)~leakage from
+target-derived lag features giving a false CV of 0.4215, (b)~a coverage gap
+where cross-sectional feature statistics were entirely missing for test rows,
+and (c)~a scale mismatch between MSE-trained predictions and the weighted
+skill-score denominator $\sum wy^2$. Each failure mode was invisible to
+walk-forward cross-validation yet diagnosable through a simulated leaderboard.
+Cross-sectional z-scoring of all 86 raw features within per-timestep peer groups
+resolved sign-flip instability and absolute-value drift simultaneously. A dual
+ensemble of four horizon-specific and five sub-category-specific LightGBM~\cite{ke2017lightgbm} models,
+with horizon-aware target encoding and power-weighted blending (power\,$=4$),
+delivered: Public LB\,$= 0.2608$ / Private LB\,$= 0.2593$ (gap\,$= 0.0015$).
+\end{abstract}
+
+\begin{keywords}
+Time series forecasting, LightGBM, cross-sectional z-scores, walk-forward
+cross-validation, ensemble blending, data leakage, scale calibration
+\end{keywords}
+
+% ----------------------------------------------------------
+\section{Introduction}
+
+Predicting continuous financial targets for thousands of heterogeneous
+entity-horizon pairs is among the most challenging regression settings in
+machine learning. Non-stationarity, extreme weight concentration, fat-tailed
+distributions, and the requirement that no future information enters any
+prediction compound the difficulty~\cite{hyndman2018forecasting}. This project
+addresses such a problem in a Kaggle competition hosted by a hedge fund,
+offering a \$10{,}000 prize pool and job-interview opportunities for the top
+five finishers.
+
+The dataset comprises 5{,}337{,}414 training rows across 86 raw
+\texttt{feature\_*} columns, a three-level entity hierarchy, four prediction
+horizons (1, 3, 10, 25), and a target with kurtosis 289. Post-hoc analysis
+confirmed that all 86 features are effectively pure noise on the evaluation
+period: absolute values drift over time, and 27 of the 86 exhibit sign-reversal
+in correlation with the target between the early and late halves of the training
+window~\cite{bergmeir2012use}.
+
+Four structural properties compound the difficulty. First, the weight
+distribution is hyper-concentrated: the top 1\% of entity-horizon pairs account
+for 50\% of total metric weight, and those rows experienced regime changes
+between training and evaluation, with evaluation targets approximately
+$27\times$ larger than their training equivalents. Second, the competition
+metric uses denominator $\sum wy^2$ rather than $\sum w(y-\bar{y})^2$, so
+predicting zero is the zero-skill baseline. Third, zero timestamp overlap
+between training and test fatally breaks any live cross-sectional lookup.
+Fourth, GroupKFold cross-validation permits future rows into training,
+producing a deceptive CV of 1.0 in the first iteration.
+
+Over approximately six weeks and 20 iterations, a systematic diagnostic
+methodology moved the public leaderboard score from 0.0000 to 0.2608.
+Section~2 formalises the problem. Section~3 details the five-phase
+methodology. Experimental results appear in Section~4, followed by discussion
+in Section~5 and conclusions in Section~6.
+
+% ----------------------------------------------------------
+\section{Problem Statement and Objectives}
+
+\subsection{Problem Statement}
+
+Let $\mathcal{E}$ denote the set of entity-horizon pairs and
+$\mathcal{T}_{test}$ the ordered set of test timestamps. For each
+$e \in \mathcal{E}$ and $t \in \mathcal{T}_{test}$, the goal is to produce
+$\hat{y}_{e,t} \in \mathbb{R}$ under the strict sequential constraint
+$\hat{y}_{e,t} = f(\mathbf{x}_{e,s} : s \le t)$. The evaluation criterion is:
+\begin{equation}
+  \label{eq:metric}
+  S = \sqrt{1 - \operatorname{clip}\!\left(
+      \frac{\sum_{e,t} w_{e,t}(y_{e,t} - \hat{y}_{e,t})^2}
+           {\sum_{e,t} w_{e,t}\, y_{e,t}^2},\; 0,\; 1\right)},
+\end{equation}
+where $S = 1.0$ is perfect and $S = 0.0$ equals predicting zero everywhere.
+Because the denominator is $\sum wy^2$, both directional and magnitude errors
+are penalised simultaneously. Table~\ref{tab:data} summarises the dataset.
+
+\begin{table}[t]
+\centering
+\caption{Dataset and target statistics.}
+\label{tab:data}
+\begin{tabular}{lll}
+\toprule
+Property & Train & Test \\
+\midrule
+Rows                    & 5{,}337{,}414       & 1{,}447{,}107 \\
+Columns                 & 94                  & 92 \\
+RAM raw / compressed    & 4.9\,GB / 2.4\,GB   & 1.3\,GB / 0.6\,GB \\
+$ts\_index$ range       & 1--3601             & 3602--4376 \\
+Target mean / std       & $-0.666$ / 32.49    & --- \\
+Skewness / Kurtosis     & 1.19 / 289          & --- \\
+Weight range            & \multicolumn{2}{l}{$14{\times}10^{12}$-to-1 (raw)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Objectives}
+
+\begin{enumerate}[noitemsep,leftmargin=*]
+  \item Construct a leakage-free walk-forward CV framework producing scores
+        directly comparable to the leaderboard~\cite{bergmeir2012use}.
+  \item Identify whether the dominant signal is cross-sectional entity ranking
+        or absolute feature magnitude.
+  \item Diagnose and fix the coverage gap between training and test
+        $ts\_index$ ranges.
+  \item Resolve the scale calibration mismatch between MSE training and the
+        skill-score metric.
+  \item Achieve consistent public and private leaderboard scores with gap
+        $< 0.005$, confirming robust generalisation.
+\end{enumerate}
+
+% ----------------------------------------------------------
+\section{Methodology}
+
+\subsection{Overall Workflow and Five-Phase Structure}
+
+Figure~\ref{fig:pipeline} shows the final pipeline. Five phases, each triggered
+by a concrete diagnostic finding, structured the 20-iteration progression.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=0.30cm and 0.20cm,
+  box/.style={draw, rounded corners=2pt, font=\tiny,
+              minimum height=0.60cm, minimum width=1.10cm,
+              align=center, fill=gray!12},
+  arr/.style={-Stealth, semithick}
+]
+  \node[box] (load)    {Load \& \\ Downcast};
+  \node[box, right=of load]   (stats)  {Fixed Stats \\ $ts{\le}3500$};
+  \node[box, right=of stats]  (feat)   {Feature \\ Eng.};
+  \node[box, right=of feat]   (split)  {Walk-Fwd \\ Split};
+  \node[box, below=0.60cm of load]  (train)  {LightGBM \\ Train};
+  \node[box, right=of train]  (calib)  {Scale \\ Calib.};
+  \node[box, right=of calib]  (blend)  {Dual \\ Blend};
+  \node[box, right=of blend]  (retrain){Full \\ Retrain};
+  \node[box, right=of retrain](submit) {Submit};
+  \draw[arr] (load)   -- (stats);
+  \draw[arr] (stats)  -- (feat);
+  \draw[arr] (feat)   -- (split);
+  \draw[arr] (split.south) -- ++(0,-0.20) -| (train.north);
+  \draw[arr] (train)  -- (calib);
+  \draw[arr] (calib)  -- (blend);
+  \draw[arr] (blend)  -- (retrain);
+  \draw[arr] (retrain)-- (submit);
+\end{tikzpicture}%
+}
+\caption{Final pipeline architecture (Iteration~20).}
+\label{fig:pipeline}
+\end{figure}
+
+\textbf{Phase~1 (iter1--6):} GroupKFold with pre-split clip quantiles gave
+CV\,$=1.0$ through double leakage. Walk-forward CV and in-fold target clipping
+were introduced in iter2--3. Lag features yielded CV\,$=0.4215$ (iter4a) but
+are target-derived and forbidden — LB\,$=0.0000$ confirmed. Sign-flip analysis
+found 27 of 86 features reverse correlation sign between early and late training.
+
+\textbf{Phase~2 (iter7--12):} Pure lag-1 persistence scored 0.787 on training.
+A simulated leaderboard on the late training period returned exactly 0.000000,
+matching actual LB — confirming structural breaks in high-weight entities
+(${\approx}27\times$ evaluation-to-training magnitude jump).
+
+\textbf{Phase~3 (iter13--15):} First rule-compliant model using raw
+\texttt{feature\_*} columns only stabilised at CV\,$=0.2774$. LB\,$=0.0000$
+because two test-time failure modes remained unresolved.
+
+\textbf{Phase~4 (iter16--18):} Z-scoring features within each
+sub-category and timestep group fixed sign-flip instability.
+The coverage gap was identified: test rows had no matching training
+timestamps, giving all-NaN features. Iter18 propagated last-known statistics
+and added per-horizon scale calibration $\alpha$. CV stayed at 0.2774.
+
+\textbf{Phase~5 (iter19--20):} Dual ensemble with horizon-aware target encoding
+and power-weighted blending gave first positive LB of 0.1889. Eight bug fixes
+and full-data retrain in iter20 delivered Public\,$=0.2608$ / Private\,$=0.2593$.
+
+\subsection{Technical Details}
+
+\textbf{Walk-forward CV.}
+Training uses $ts\_index \le cutoff$; validation uses $(cutoff, cutoff{+}window]$.
+Three folds (cutoffs $\approx$ 900, 1800, 2700) for iter1--18; single split at
+$ts\_index{=}3500$ for iter19--20. All target-derived statistics are computed
+exclusively from training fold rows inside the loop.
+
+\textbf{Feature categories.}
+(a)~\textit{Safe global}: row statistics over all \texttt{feature\_*} columns
+(mean, std, max, min, range, skewness, kurtosis); label-encoded categoricals;
+interaction terms; cyclic time embeddings $\sin\!/\!\cos$ at periods 50, 100.
+(b)~\textit{Cross-sectional z-scores}: for feature $f$ at time $t$,
+$z_{e,t}^{(f)} = (x_{e,t}^{(f)} - \mu_{c,t}^{(f)})\,/\,\sigma_{c,t}^{(f)}$
+within sub-category $c$ — invariant to temporal drift and sign-flip instability.
+(c)~\textit{Horizon-aware target encoding}: sub\_code and sub\_category means per
+horizon from $ts\_index \le 3500$ only (no leakage).
+(d)~\textit{Engineered}: pairwise feature spreads; group means by
+$(code, sub\_code, sub\_category, horizon)$; hierarchy cardinality counts.
+
+\textbf{Coverage-gap fix.}
+Test $ts\_index$ (3602--4376) has zero overlap with training (1--3601).
+Direct z-score lookups yield all-NaN $\to$ zero-fill, removing all signal.
+Fix: propagate sub-category statistics from $ts\_index{=}3601$ to all test rows
+(fully sequential — no future information used).
+
+\textbf{Scale calibration.}
+Even with Pearson $r>0$, MSE-trained predictions can produce a metric
+ratio ${>}\,1$, clipping~\eqref{eq:metric} to zero. A per-fold,
+per-horizon factor $\alpha$ tuned on validation minimises the ratio
+and is applied multiplicatively to test predictions.
+
+\textbf{Dual ensemble and blending.}
+Nine LightGBM~\cite{ke2017lightgbm} models (4 horizon-specific $+$ 5 sub-category-specific), each
+averaged over 3 seeds (42, 2024, 137). Final prediction:
+\begin{equation}
+  \label{eq:blend}
+  \hat{y}_i = \frac{s_h^4\,\hat{y}_i^{(h)} + s_s^4\,\hat{y}_i^{(s)}}
+                   {s_h^4 + s_s^4},
+\end{equation}
+where $s_h$, $s_s$ are validation skill scores (power\,$=4$ concentrates
+weight on the better model). A Phase-2 full-data retrain on all 3601 timesteps
+uses the best iteration count from Phase-1 validation.
+
+\textbf{Adaptive hyperparameters.}
+Longer horizons are noisier, requiring stronger regularisation. The final
+settings are listed in Table~\ref{tab:hyperparams}.
+
+\begin{table}[t]
+\centering
+\caption{Adaptive LightGBM hyperparameters per horizon (iteration~20).}
+\label{tab:hyperparams}
+\begin{tabular}{ccccc}
+\toprule
+$h$ & $\lambda_2$ & min\_child & lr    & max\_iter \\
+\midrule
+1   & 0.5         & 80         & 0.030 & 500  \\
+3   & 1.0         & 100        & 0.030 & 600  \\
+10  & 2.0         & 200        & 0.020 & 800  \\
+25  & 5.0         & 300        & 0.015 & 1000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ----------------------------------------------------------
+\section{Experiments and Results}
+
+\subsection{Setup and Baselines}
+
+All experiments used a Kaggle CPU kernel (16\,GB RAM,
+Python 3.12, LightGBM 4.x). Dtype downcasting reduces RAM by 51\%.
+Three baselines on training: zero predictor ($S{=}0.000$);
+oracle per-entity mean ($S{\approx}0.000$, mean-reversion wrong);
+lag-1 persistence ($S{=}0.787$; per-horizon 0.00/0.49/0.84/0.92
+for H=1/3/10/25), motivating separate horizon-specific models.
+
+Table~\ref{tab:iter4a_folds} shows per-horizon, per-fold CV scores for iter4a
+— the first iteration with a meaningful CV signal. The strong H=1 fold-3 score
+(0.694) traces to recency-weighted autocorrelation; the CV/LB gap of 0.42 vs.\
+0.00 confirms the lag features are forbidden target-derived features.
+
+\begin{table}[t]
+\centering
+\caption{Per-horizon walk-forward CV at iter4a (lag features — forbidden,
+  shown for baseline insight only).}
+\label{tab:iter4a_folds}
+\begin{tabular}{lcccc}
+\toprule
+Horizon & Fold\,1 & Fold\,2 & Fold\,3 & Mean \\
+\midrule
+$h{=}1$  & 0.456 & 0.423 & 0.694 & 0.524 \\
+$h{=}3$  & 0.316 & 0.303 & 0.406 & 0.341 \\
+$h{=}10$ & 0.399 & 0.367 & 0.465 & 0.410 \\
+$h{=}25$ & 0.390 & 0.362 & 0.479 & 0.410 \\
+\midrule
+\textbf{Overall} & & & & \textbf{0.422} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Results}
+
+Table~\ref{tab:results} presents seven representative iterations spanning all
+five phases.
+
+\begin{table}[t]
+\centering
+\caption{Representative results across all five phases.}
+\label{tab:results}
+\renewcommand{\arraystretch}{1.05}
+\begin{tabular}{lp{3.1cm}ccc}
+\toprule
+Iter & Key Change & CV & Pub & Pvt \\
+\midrule
+iter1  & GroupKFold baseline
+        & 1.00\textsuperscript{a} & 0.00 & 0.00 \\
+iter4a & Lag features; walk-fwd CV
+        & 0.42\textsuperscript{b} & 0.00 & 0.00 \\
+iter13 & Rule-compliant; raw features
+        & 0.28 & 0.00 & 0.00 \\
+iter17 & Cross-sectional z-scores
+        & 0.28 & 0.00 & 0.00 \\
+iter18 & Coverage gap\,+\,scale calib.
+        & 0.28 & 0.00 & 0.00 \\
+iter19 & Dual ensemble\,+\,TE
+        & 0.26\textsuperscript{c} & 0.19 & 0.00 \\
+iter20 & Full retrain\,+\,bug fixes
+        & 0.26\textsuperscript{c} & \textbf{0.26} & \textbf{0.26} \\
+\bottomrule
+\end{tabular}
+\smallskip\\
+{\fontsize{7}{8}\selectfont
+\textsuperscript{a}Pre-split quantiles\,+\,GroupKFold: double leakage.
+\textsuperscript{b}Target-derived lags are forbidden.
+\textsuperscript{c}Single split at $ts\_index{=}3500$; not
+  comparable to 3-fold CV above. Exact final scores: Pub\,0.2608,
+  Pvt\,0.2593.
+}
+\end{table}
+
+Figure~\ref{fig:lb_progression} visualises the leaderboard progression.
+Public LB stayed at zero through iter18 — the coverage gap and scale
+calibration are test-only fixes invisible to CV — then rose to 0.1889 (iter19)
+and 0.2608 (iter20).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=0.88]
+  \draw[->] (0,0) -- (7.4,0) node[right,font=\tiny] {Iteration};
+  \draw[->] (0,0) -- (0,3.6) node[above,font=\tiny] {LB Score};
+  \foreach \y/\lbl in {0/0.00, 0.96/0.10, 1.92/0.20, 2.88/0.30}{
+    \draw (0.05,\y) -- (-0.05,\y) node[left,font=\tiny] {\lbl};
+  }
+  \foreach \x/\n in {0.5/1, 1.5/4a, 2.5/13, 3.5/17, 4.5/18, 5.5/19, 6.5/20}{
+    \draw (\x,0.05) -- (\x,-0.05) node[below,font=\tiny] {\n};
+  }
+  \draw[thick,blue] plot coordinates
+    {(0.5,0)(1.5,0)(2.5,0)(3.5,0)(4.5,0)(5.5,1.814)(6.5,2.504)};
+  \draw[thick,red,dashed] plot coordinates
+    {(0.5,0)(1.5,0)(2.5,0)(3.5,0)(4.5,0)(5.5,1.814)(6.5,2.489)};
+  \foreach \x/\y in {5.5/1.814, 6.5/2.504}{ \fill[blue] (\x,\y) circle (1.6pt); }
+  \foreach \x/\y in {5.5/1.814, 6.5/2.489}{ \fill[red]  (\x,\y) circle (1.2pt); }
+  \draw[thick,blue]        (3.8,3.30) -- (4.3,3.30);
+  \node[right,font=\tiny] at (4.3,3.30) {Public LB};
+  \draw[thick,red,dashed]  (3.8,3.00) -- (4.3,3.00);
+  \node[right,font=\tiny] at (4.3,3.00) {Private LB};
+  \node[font=\tiny,blue,above] at (5.5,1.814) {0.1889};
+  \node[font=\tiny,blue,above] at (6.5,2.504) {0.2608};
+  \node[font=\tiny,red,below]  at (6.5,2.489) {0.2593};
+\end{tikzpicture}
+\caption{LB score progression. Scores remain zero through iter18 (test-time
+  failures invisible to CV), then rise sharply in iter19--20.}
+\label{fig:lb_progression}
+\end{figure}
+
+Figure~\ref{fig:weight_concentration} illustrates the extreme weight
+concentration — the dominant structural challenge of this competition.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=0.88]
+  \draw[->] (0,0) -- (4.5,0)
+    node[right,font=\tiny] {Entity fraction (sorted by weight)};
+  \draw[->] (0,0) -- (0,3.8)
+    node[above,font=\tiny,align=center] {Cumulative \\ weight share};
+  \foreach \y/\lbl in {0/0.0, 0.95/0.25, 1.90/0.50, 2.85/0.75, 3.80/1.0}{
+    \draw (0.05,\y) -- (-0.05,\y) node[left,font=\tiny] {\lbl};
+  }
+  \foreach \x/\lbl in {0/0, 1/0.25, 2/0.50, 3/0.75, 4/1.0}{
+    \draw (\x,0.05) -- (\x,-0.05) node[below,font=\tiny] {\lbl};
+  }
+  % Lorenz curve: top 1% (x=0.04) -> 50% weight (y=1.90)
+  \draw[thick,blue] plot[smooth] coordinates
+    {(0,0)(0.04,1.90)(0.10,2.28)(0.20,2.85)(0.40,3.23)
+     (0.80,3.61)(2.0,3.72)(4.0,3.80)};
+  \draw[gray,thin,dashed] (0,0) -- (4.0,3.80);
+  \draw[red,dashed,thin] (0.04,0) -- (0.04,1.90) -- (0,1.90);
+  \fill[red] (0.04,1.90) circle (1.8pt);
+  \node[font=\tiny,red,right] at (0.06,2.05)
+    {top 1\% $\!\to\!$ 50\% weight};
+  \draw[thick,blue]       (2.6,0.85) -- (3.0,0.85);
+  \node[right,font=\tiny] at (3.0,0.85) {Actual};
+  \draw[gray,thin,dashed] (2.6,0.55) -- (3.0,0.55);
+  \node[right,font=\tiny] at (3.0,0.55) {Equal};
+\end{tikzpicture}
+\caption{Weight concentration (Lorenz curve). Top 1\% of entity-horizon pairs
+  carry 50\% of metric weight; these rows experienced structural breaks that
+  create a hard performance ceiling.}
+\label{fig:weight_concentration}
+\end{figure}
+
+The iter20 public-to-private gap of $0.2608{-}0.2593{=}0.0015$ on a 75\%
+private split confirms genuine generalisation. Against the best known public
+kernel score of 0.3368, iter20's 0.2608 is competitive for an independent solo
+submission under strict sequential rule compliance.
+
+% ----------------------------------------------------------
+\section{Discussion}
+
+\textbf{Why CV\,$=1.0$ is more dangerous than CV\,$=0.0$.}
+An impossible score provides false confidence and misdirects all subsequent
+effort. The correct response is to audit the complete data flow. In iter1,
+target clip quantiles were fitted on the full dataset before the fold split, and
+GroupKFold violated temporal ordering~\cite{bergmeir2012use} — two simultaneous
+leakage sources that together produced CV\,$=1.0$.
+
+\textbf{Three failure modes that kept LB at zero.}
+Each was distinct and additive; fixing one without the others left the score at
+zero. (a)~\textit{Leakage}: target-derived lag features confirmed by the
+CV/LB gap of 0.42 vs.\ 0.00 in iter4a. (b)~\textit{Coverage gap}: test rows
+had no matching training $ts\_index$; NaN fill removed all cross-sectional
+signal until iter18's propagation fix. (c)~\textit{Scale calibration}: even
+with Pearson $r>0$, $\sum w(y{-}\hat{y})^2/\sum wy^2 > 1$ clipped the score
+to zero — fixed by per-fold per-horizon $\alpha$ tuned on validation.
+
+\textbf{Sign-flip and the cross-sectional solution.}
+Twenty-seven of 86 features reverse correlation sign between early and late
+training. Dropping them (iter6) improved CV from 0.277 to 0.547. The
+cross-sectional z-score approach (iter17) is more principled: within-timestep
+relative ranking is invariant to temporal drift by construction, requiring no
+feature-by-feature sign analysis.
+
+\textbf{Structural breaks and weight concentration.}
+The simulated leaderboard (iter7) returned exactly 0.000000, matching actual LB
+and confirming that top-1\% entities suffered discontinuous regime changes that
+no history-based model can bridge. Figure~\ref{fig:weight_concentration}
+illustrates the Lorenz curve: the distribution is so concentrated that even a
+small improvement on high-weight rows has an outsized metric impact.
+
+\textbf{CV plateau $\neq$ lack of progress.}
+CV stayed at 0.2774 from iter13 through iter18 despite the coverage-gap fix and
+scale calibration in iter18. Both are test-only changes — validation shares
+$ts\_index$ with training, so lookups succeed there. CV/LB calibration, not CV
+score alone, is the correct optimisation target when a hidden test period exists.
+
+\textbf{Why iter20 achieved public-to-private consistency.}
+Horizon-aware target encoding prevents horizon-specific overfitting. Adaptive L2
+regularisation (Table~\ref{tab:hyperparams}) matches complexity to horizon noise.
+Power blending ($p{=}4$) concentrates prediction weight on the better-validated
+model per row. Full-data Phase-2 retrain minimises temporal distance to the test
+period.
+
+% ----------------------------------------------------------
+\section{Conclusion and Future Work}
+
+Four principal contributions emerge. First, three distinct test-time failure
+modes — leakage, coverage gap, and scale mismatch — were each diagnosed and
+resolved; none was visible to walk-forward CV. Second, cross-sectional z-scoring
+within $ts\_index$ peer groups resolved sign-flip instability and absolute-value
+drift simultaneously. Third, a simulated leaderboard exactly reproduced actual
+LB\,$=0.000$ in iter7, providing a zero-overhead diagnostic tool for hidden test
+periods. Fourth, the dual ensemble achieved Public LB\,$=0.2608$ / Private
+LB\,$=0.2593$ (gap\,$=0.0015$).
+
+Seven transferable lessons: (1)~cross-sectional ranking is more stable than
+absolute magnitude under temporal drift; (2)~separate models per horizon are
+essential given $4.5\times$ volatility spread; (3)~feature normalisation within
+peer groups at each timestep is the critical step, not target normalisation;
+(4)~coverage gaps require last-known statistics propagation, not zero-fill;
+(5)~multiplicative $\alpha$ calibration corrects MSE predictions to the
+skill-score optimum; (6)~power-weighted blending amplifies the stronger signal
+per row without manual tuning; (7)~dtype downcasting and
+\texttt{max\_bin\,=\,63} are mandatory at 5\,M-row scale.
+
+Future work: (1)~CUSUM or Bayesian changepoint detection to flag
+structural-break-risk entities before test; (2)~scale prediction as a
+sub-problem given the $27\times$ magnitude gap; (3)~lag-1 persistence as a
+third ensemble component (0.916 on H=25 in-training); (4)~Bayesian target
+encoding with shrinkage for rare sub\_code categories~\cite{hyndman2018forecasting};
+(5)~neural sequence models (N-BEATS, Temporal Fusion Transformer) for entities
+with sufficient history.
+
+\textbf{Notes.} (1)~This competition was pursued after official closure; all LB
+scores are from late submissions made as a learning exercise to reach a non-zero
+score. (2)~The solution is based on independent effort and original diagnostic
+analysis. High-level architectural ideas in iter19--20 were inspired by publicly
+shared kernels (arthurxxiv: LB\,0.3368; lgbm-forecasting: LB\,0.2359). All
+failure-mode identification and Phases~1--4 analysis are original
+contributions~\cite{gopen1990science,knuth1984literate,peytonjones2003great}.
+
+% ----------------------------------------------------------
+\section{Artifacts and Demonstrations}
+
+\begin{itemize}[noitemsep]
+  \item \textbf{Code Repository:}\\*
+    \sloppy\small\url{https://github.com/MaheshwarMahi/hf-tsf-kaggle}\\*
+    \normalsize Notebooks: iter1, iter4a, iter13, iter17, iter18, iter19, iter20.
+  \item \textbf{Competition:} Kaggle --- Hedge Fund Time Series Forecasting.
+    Version~23: Public LB\,$=0.2608$, Private LB\,$=0.2593$ (late submission).
+\end{itemize}
+
+\textbf{Note:} AI-assisted tools (Claude, GitHub Copilot) were used for code
+review and drafting. All modelling decisions, experimental design, and analysis
+reflect the author's own understanding and original work.
+
+% ----------------------------------------------------------
+\clearpage
+{\fontsize{8}{9}\selectfont
+\bibliographystyle{IEEEbib}
+\bibliography{refs}
+}
+
+\end{document}
